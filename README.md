@@ -30,6 +30,7 @@ También admite ejecución directa:
 ./instalar-apps.sh --gamepad      # Parche mandos Bluetooth/XInput (Steam, Lutris, Proton)
 ./instalar-apps.sh --browser-mpris# Parche multimedia para navegadores (timeline y posición en KDE Plasma)
 ./instalar-apps.sh --debloat      # Desinstalar bloatware en Fedora (LibreOffice, Firefox, apps GNOME)
+./instalar-apps.sh --hw-tuning    # Ajuste al hardware del host (VA-API, zram, energía, Btrfs, servicios)
 ./instalar-apps.sh --fedora-tools # Menú de herramientas para Fedora
 ```
 
@@ -48,6 +49,13 @@ para abrirlo al finalizar.
 
 ## Herramientas Fedora
 
+- `fedora-tools/setup_hardware_tuning.sh` ajusta Fedora al HP Pavilion 15-eh0 (Ryzen 5 4500U / Renoir) con copia de seguridad y `--rollback`:
+  - **VA-API (`--vaapi`)**: instala `mesa-va-drivers-freeworld` para decodificar H.264/HEVC en VCN 2.0; Mesa de Fedora solo expone MPEG-2, VP9 y JPEG.
+  - **Memoria (`--memory`)**: zram con zstd a RAM/2 y sysctl para swap comprimida (`swappiness=180`, `page-cluster=0`, watermarks).
+  - **Energía (`--power`)**: perfil tuned `balanced` (tuned-ppd pasa a `balanced-battery` en batería) y `nmi_watchdog=0`.
+  - **Btrfs (`--fstab`)**: `noatime` en los subvolúmenes, validado con `findmnt --verify` antes de escribir.
+  - **Servicios (`--services`)**: desactiva lo que no aplica a este hardware (agentes de VM invitada, `intel_lpmd`/`thermald`, restos de `livesys`, LVM/RAID/iSCSI, ModemManager, `sssd`, `rsyslog`, `fstrim.timer` con `discard=async`) y cambia `mcelog`, que falla en Zen, por `rasdaemon`. Cada servicio se comprueba antes y la reversión reactiva solo los que desactivó.
+  - `--status` muestra el diagnóstico. `amd_pstate` no se puede activar: la BIOS F.32 no expone ACPI `_CPC`.
 - `fedora-tools/setup_gamepad_patch.sh` soluciona la detección de mandos Bluetooth y USB (Sony DualShock 4 / DualSense, Xbox, etc.) en juegos de Steam, Lutris, Wine y Proton:
   - **Aislamiento de juegos externos en Lutris (`--lutris-sdl <juego>`)**: Inyecta `PROTON_PREFER_SDL=1` exclusivamente en el juego especificado para evitar que Steam Input cree mandos virtuales que capturen eventos vacíos (por ejemplo en GTA San Andreas con GInput) sin alterar Steam ni afectar a otros juegos.
   - **Limpieza de variables globales**: Migra y retira configuraciones globales obsoletas de HIDRAW/XInput en `environment.d` para evitar conflictos en Steam.

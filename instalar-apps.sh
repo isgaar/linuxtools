@@ -1064,6 +1064,7 @@ show_help() {
     echo -e "  --gamepad, --gamepad-patch Parche y soporte de mandos Bluetooth/XInput para Steam y Lutris"
     echo -e "  --browser-mpris, --mpris-patch Parche multimedia para navegadores (timeline y posición en KDE Plasma)"
     echo -e "  --debloat, --remove-bloatware Elimina bloatware en Fedora (LibreOffice, Firefox, apps accesorias)"
+    echo -e "  --hw-tuning, --hardware Ajusta Fedora al hardware del host (VA-API, zram, energía, Btrfs, servicios)"
     echo -e "  --fedora-tools Abre el menú de herramientas para Fedora"
     echo -e "  -h, --help      Muestra esta ayuda"
 }
@@ -1088,7 +1089,7 @@ show_main_menu() {
     echo -e "  2) Instalar o Registrar ${BOLD}Antigravity IDE${RESET}"
     echo -e "  3) Instalar o Registrar ${BOLD}VSCodium${RESET}"
     echo -e "  4) Abrir ${BOLD}Herramientas Gentoo${RESET} (compilar PCSX2 o Zen Browser)"
-    echo -e "  5) Abrir ${BOLD}Herramientas Fedora${RESET} (VirtualBox, Audio Hi-Fi, Mandos, Navegadores, Bloatware)"
+    echo -e "  5) Abrir ${BOLD}Herramientas Fedora${RESET} (VirtualBox, Audio Hi-Fi, Mandos, Navegadores, Bloatware, Hardware)"
     echo -e "  6) Instalar/Registrar una ${BOLD}Aplicación Genérica${RESET} (.tar.*)"
     echo -e "  7) Configurar accesos directos para carpeta en ${BOLD}/opt/${RESET}"
     echo -e "  8) Salir"
@@ -1134,7 +1135,8 @@ show_fedora_tools_menu() {
         echo -e "  3) Parche para ${BOLD}Mandos Bluetooth/USB${RESET} (Steam, Lutris, Proton, Wine, XInput)"
         echo -e "  4) Parche Multimedia para ${BOLD}Navegadores & MPRIS${RESET} (Barra de progreso y posición en KDE)"
         echo -e "  5) Desinstalar ${BOLD}Bloatware${RESET} (LibreOffice, Firefox, apps accesorias)"
-        echo -e "  6) Volver al menú principal"
+        echo -e "  6) Ajustar al ${BOLD}Hardware del Host${RESET} (VA-API, zram, energía, Btrfs, servicios)"
+        echo -e "  7) Volver al menú principal"
         echo -e "${CYAN}--------------------------------------------------${RESET}"
         echo -ne "Opción: "
         read -r fedora_choice
@@ -1156,6 +1158,9 @@ show_fedora_tools_menu() {
                 "$SCRIPT_DIR/fedora-tools/remove_bloatware.sh" || true
                 ;;
             6)
+                "$SCRIPT_DIR/fedora-tools/setup_hardware_tuning.sh" || true
+                ;;
+            7)
                 return 0
                 ;;
             *)
@@ -1224,6 +1229,10 @@ if [ $# -gt 0 ]; then
         --debloat|--remove-bloatware|--bloatware)
             shift
             exec "$SCRIPT_DIR/fedora-tools/remove_bloatware.sh" "$@"
+            ;;
+        --hw-tuning|--hardware|--hardware-tuning)
+            shift
+            exec "$SCRIPT_DIR/fedora-tools/setup_hardware_tuning.sh" "$@"
             ;;
         --fedora-tools)
             show_fedora_tools_menu
