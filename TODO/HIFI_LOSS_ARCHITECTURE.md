@@ -12,12 +12,11 @@ El perfil **`hifi-loss`** surge para superar la fidelidad de reproducción de au
    - Cero procesos de usuario adicionales (sin demonios en Python, Bash o wrappers).
    - Cero servicios o temporizadores de `systemd` que actúen como intermediarios o parches.
    - Todo el procesamiento de señal digital (DSP) se ejecuta en **C/SPA** dentro de los hilos de baja latencia de `pipewire`.
-   - Todo el enrutamiento dinámico de dispositivos se ejecuta en el bucle de eventos nativo en **C/Lua** dentro de `wireplumber`.
-   - Toda la asignación de flujos de aplicaciones y protección de ganancia se realiza en la capa IPC de `pipewire-pulse`.
+   - El enrutamiento lo resuelve la política de filtros inteligentes incluida en `wireplumber` (`filter.smart`), sin scripts propios.
 
 2. **Cero Distorsión y Cero Clipping (True-Peak Headroom):**
    - En grabaciones masterizadas a $0\text{ dBFS}$ (frecuentes en pistas FLAC / Hi-Res), cualquier realce de ecualización positivo empuja las muestras al rango $> 1.0$, provocando recorte digital severo (*hard-clipping* y recorte inter-muestra) al convertir a PCM entero (`S32LE`).
-   - `hifi-loss` implementa una ganancia lineal calibrada de **$-0.14\text{ dBFS}$** (`Mult = 0.984`), garantizando el volumen óptimo sin sobrecarga digital y evitando caídas perceptibles en transductores de portátiles.
+   - El pico combinado real del ecualizador es de $+2{,}86\text{ dB}$ (~58 Hz, porque las bandas de 32 y 64 Hz se suman). `hifi-loss` aplica una pre-atenuación de $-3\text{ dB}$ (`Mult = 0.708`), que deja el techo en $-0.14\text{ dBFS}$. Si se cambia una banda hay que recalcular este valor.
 
 3. **Cero Cancelación de Fase (Pureza Estéreo 1:1):**
    - Se descartaron por completo las matrices de resta cruzada invertida (como `L = L - 0.05*R`) y filtros con retraso desfasado que causaban filtrado de peine (*comb-filtering*), emulando artefactos de compresión con pérdidas (sensación de "MP3 a 190 kbps").
@@ -25,7 +24,8 @@ El perfil **`hifi-loss`** surge para superar la fidelidad de reproducción de au
 
 4. **Soberanía Absoluta del Volumen del Usuario y Cero Doble Atenuación:**
    - Queda terminantemente prohibido dejar salidas de hardware estranguladas o con atenuación en cascada.
-   - El script calibra activamente el mezclador ALSA y los sumideros físicos en WirePlumber a ganancia unitaria ($0.00\text{ dB}$, 100%), asegurando que el rango dinámico completo del DAC físico esté siempre disponible sin importar reinicios de servicios.
+   - Solo existe un volumen: el del dispositivo real. El filtro está bloqueado a $0\text{ dB}$ (`channelmix.lock-volumes`), por lo que las teclas y el panel no pueden desincronizarse.
+   - El script pone a $0\text{ dB}$ los controles ALSA con WirePlumber detenido, de modo que al arrancar se restaura el volumen del usuario, y limita Plasma al 100%.
 
 ---
 
@@ -39,22 +39,16 @@ flowchart TD
         A3[Spotify / Reproductores FLAC]
     end
 
-    subgraph IPC [C Core: pipewire-pulse IPC Protocol Layer]
-        PR[pulse.rules]
-        Quirks[quirks: block-sink-volume<br>Bloqueo de volumen a 0 dB unitario]
-        TargetInject[update-props: target.object = hifi_loss_sink]
-    end
-
     subgraph DSPCore [C Core: libpipewire-module-filter-chain]
-        SinkNode[hifi_loss_sink<br>Audio/Sink virtual]
+        SinkNode[hifi_loss_sink<br>Audio/Sink con filter.smart<br>Volumen fijo a 0 dB]
         HP[Butterworth High-Pass 25 Hz Q=0.7071<br>Protección contra IMD e infrasonido]
-        EQ[10-Band Harman/Mastering Peaking EQ<br>Boost máx +2.2 dB @ 32Hz, medios transparentes]
-        Headroom[True-Peak Multiplier Mult=0.776<br>Margen estricto de -0.14 dBFS anti-clipping]
+        EQ[10-Band Harman/Mastering Peaking EQ<br>Pico combinado +2.86 dB @ 58Hz, medios transparentes]
+        Headroom[True-Peak Multiplier Mult=0.708<br>Techo de -0.14 dBFS anti-clipping]
         OutNode[hifi_loss_playback<br>Stream/Output/Audio]
     end
 
     subgraph WPCore [C Core: WirePlumber Linking Policy Engine]
-        LuaHook[SimpleEventHook: linking/hifi-loss-native-router<br>Ejecuta en select-target del event loop C]
+        Smart[Política de filtros inteligentes<br>Sigue a la salida predeterminada]
     end
 
     subgraph Hardware [DACs Físicos y Controladores Kernel ALSA]
@@ -63,17 +57,14 @@ flowchart TD
         DisplayPort[AMD Renoir HDMI / DisplayPort 3]
     end
 
-    Apps -->|Conexión PulseAudio| PR
-    PR --> Quirks
-    PR --> TargetInject
-    TargetInject --> SinkNode
+    Apps --> SinkNode
 
     SinkNode --> HP --> EQ --> Headroom --> OutNode
 
-    OutNode -.->|Gestión en memoria| LuaHook
-    LuaHook ==>|Conmutación en caliente &lt; 1ms| Realtek
-    LuaHook ==>|Conmutación en caliente &lt; 1ms| USBC
-    LuaHook ==>|Conmutación en caliente &lt; 1ms| DisplayPort
+    OutNode --> Smart
+    Smart ==>|Volumen único del dispositivo| Realtek
+    Smart ==>|Volumen único del dispositivo| USBC
+    Smart ==>|Volumen único del dispositivo| DisplayPort
 ```
 
 ---
@@ -98,21 +89,15 @@ flowchart TD
      - $8000\text{ Hz}$ ($+1.6\text{ dB}$, $Q=0.9$): Claridad y brillo sin asperezas.
      - $14000\text{ Hz}$ ($+2.0\text{ dB}$, $Q=0.7$): Extensión aérea sedosa (*Air Band*).
   4. **Etapa Anti-Clipping True-Peak:**
-     - Nodos lineales con multiplicador calibrado `Mult = 0.984` ($-0.14\text{ dBFS}$). Protege contra sobrecarga inter-muestra en el DAC sin generar atenuación acústica severa en altavoces de portátiles.
+     - Nodos lineales con `Mult = 0.708` ($-3\text{ dB}$), que absorben el pico de $+2{,}86\text{ dB}$ del ecualizador.
 
-### 3.2. Enrutamiento Dinámico en WirePlumber (`hifi-loss-router.lua`)
-- **Ubicación:** `~/.config/wireplumber/scripts/hifi-loss-router.lua` y cargador `~/.config/wireplumber/wireplumber.conf.d/60-hifi-loss-router.conf`.
-- **Mecanismo:** Hook `SimpleEventHook` con interés `select-target`.
-- **Prioridad de Ejecución:** `after = { "linking/find-best-target", ... }`, `before = "linking/prepare-link"`.
-- **Lógica de Conmutación:**
-  - **Flujos de Apps:** Cualquier flujo saliente (`direction == "output"`) cuyo nombre no sea `hifi_loss_playback` se redirige inmediatamente a `hifi_loss_sink`.
-  - **Salida del Filtro:** El flujo `hifi_loss_playback` consulta `lutils.findDefaultLinkable(si)` y cuenta con un fallback dinámico que enlaza al hardware físico disponible (`alsa_output` o auriculares Bluetooth `bluez_output`) evitando nodos huérfanos.
-  - **Hotplug Reactivo:** Cuando el usuario conecta un dispositivo USB-C o cambia la salida en Plasma, WirePlumber dispara el evento `select-target` y re-enlaza `hifi_loss_playback` al nuevo hardware en menos de $1\text{ ms}$, sin cortes ni caídas.
+### 3.2. Enrutamiento (`filter.smart`)
+- **Ubicación:** propiedades `capture.props` de `60-hifi-loss.conf`. No hay scripts Lua ni reglas de enrutado propias.
+- **Mecanismo:** WirePlumber 0.5+ intercala el filtro entre las aplicaciones y la salida predeterminada, y lo mueve cuando esta cambia. Al no definir `filter.smart.target`, sirve para cualquier dispositivo.
+- **Importante:** `hifi_loss_sink` **no** debe ser la salida predeterminada. La predeterminada es siempre el dispositivo real.
 
-### 3.3. Intercepción de Flujos (`60-hifi-loss-routing.conf`)
-- **Ubicación:** `~/.config/pipewire/pipewire-pulse.conf.d/60-hifi-loss-routing.conf`.
-- **Directivas:**
-  - `update-props = { target.object = "hifi_loss_sink" }` bajo `stream.rules` para flujos `Stream/Output/Audio`: Garantiza que nuevos clientes se asocien de forma transparente a la cadena de alta fidelidad sin crear conflictos de cliente.
+### 3.3. Diseño anterior retirado
+Hasta diciembre de 2026 `hifi_loss_sink` era la salida predeterminada, con `hifi-loss-router.lua` y `60-hifi-loss-routing.conf` forzando los flujos hacia él. Eso dejaba dos volúmenes en serie, que se desincronizaban y permitían amplificar por encima de 0 dB. El script elimina esos archivos al instalar.
 
 ---
 
@@ -136,11 +121,11 @@ Para verificar en tiempo real que el pipeline está activo y operando en las ent
    ```
    *Salida esperada:* Vacía (0 procesos externos).
 
-3. **Verificar volumen unitario inalterado en el nodo de procesamiento:**
+3. **Verificar que el filtro sigue a 0 dB:**
    ```bash
-   wpctl get-volume $(wpctl status | grep "hifi_loss_sink" | grep -oP '\b[0-9]+(?=\.\s+)' | head -n 1)
+   pactl get-sink-volume hifi_loss_sink
    ```
-   *Salida esperada:* `Volume: 1.00` ($0\text{ dB}$, ganancia unitaria fija).
+   *Salida esperada:* 100% / 0,00 dB, aunque se cambie el volumen.
 
 4. **Verificar conmutación en caliente hacia otro dispositivo (ej. USB-C o HDMI):**
    ```bash
@@ -159,10 +144,10 @@ El script [`fedora-tools/setup_audio_hifi.sh`](../fedora-tools/setup_audio_hifi.
   ```bash
   ./fedora-tools/setup_audio_hifi.sh -l
   ```
-  Instala los archivos en `~/.config/pipewire/` y `~/.config/wireplumber/` y reinicia los servicios de usuario.
+  Instala el filtro en `~/.config/pipewire/` y reinicia los servicios de usuario.
 
 - **Modo Sistema (con privilegios root):**
   ```bash
   sudo ./fedora-tools/setup_audio_hifi.sh -l
   ```
-  Despliega la configuración global en `/etc/pipewire/` y `/etc/wireplumber/` para todos los usuarios del sistema.
+  Instala el filtro en `/etc/pipewire/` para todos los usuarios y retira la copia de `~/.config`, porque PipeWire cargaría ambas y el EQ se aplicaría dos veces.

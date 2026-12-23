@@ -347,7 +347,7 @@ Tras la caracterización objetiva de Windows como caja negra y la implementació
 
 | Parámetro Acústico / Arquitectura | Windows 11 (Medido en este Informe) | Perfil Maestro `hifi-loss` en Fedora | Estado / Veredicto |
 | :--- | :---: | :---: | :--- |
-| **Techo True-Peak Anti-Clipping** | **$-0,14\text{ dBFS}$** ($0,98396$) medido en `CAudioLimiter` (§ 3.6) | **$-0,14\text{ dBFS}$** exacto vía pre-atenuación lineal calibrada (`Mult = 0.776`) | **COINCIDE** (Cero distorsión inter-muestra en FLACs a 0 dBFS) |
+| **Techo True-Peak Anti-Clipping** | **$-0,14\text{ dBFS}$** ($0,98396$) medido en `CAudioLimiter` (§ 3.6) | **$-0,14\text{ dBFS}$** exacto vía pre-atenuación lineal calibrada (`Mult = 0.708`) | **COINCIDE** (Cero distorsión inter-muestra en FLACs a 0 dBFS) |
 | **Aislamiento Estéreo y Fase** | **$-170,44\text{ dB}$** de diafonía, $\text{ITD} = 0\text{ ms}$, fase lineal (§ 3.2 y 3.5) | Separación L/R pura $1:1$ (sin matrices cruzadas ni *comb-filtering*) | **COINCIDE** (Coherencia de fase pura del máster de estudio) |
 | **Linealidad Dinámica** | Ratio DRC exacto **$1,000 : 1$**, sin bombeo ni compresores (§ 3.3) | Transmisión lineal pura ($1:1$), sin compresión destructiva | **COINCIDE** (Rango dinámico natural no alterado) |
 | **Topología de Pines HDA** | 40 *PinConfigOverrideVerbs* para Realtek ALC623 (NID `0x17` Altavoces, `0x21` Jacks) | Firmware nativo [`alsa-realtek-alc623.fw`](../fedora-tools/alsa-realtek-alc623.fw) aplicado en ALSA | **COINCIDE** (Mapeo de impedancia y pines 100% idéntico) |
@@ -355,7 +355,7 @@ Tras la caracterización objetiva de Windows como caja negra y la implementació
 | **Profundidad de Bits y Resampling** | 16/24 bits entero estándar con truncamiento | **32-bit float** interno y salida DAC en **`S32LE`** con remuestreo audiófilo SoX sinc 14 | **SUPERADO** (Piso de ruido $>140\text{ dB}$, mayor resolución) |
 | **Protección Acústica Infrasónica** | **Acoplamiento DC casi puro hasta $5\text{ Hz}$** ($-0,61\text{ dB}$); transductores sufren IMD (§ 3.7) | **Filtro Butterworth Pasa-Altos 25 Hz ($Q=0.7071$)** en C/SPA | **SUPERADO** (Elimina sobre-excursión e IMD; graves más limpios) |
 | **Calibración Tonal y Musicalidad** | Respuesta plana estéril y seca ($\text{RMSE} = 0,62\text{ dB}$); no compensa la acústica de la carcasa | **Curva Harman/Mastering de 10 Bandas**: pegada sub-grave, medios neutros y brillo aéreo sedoso | **SUPERADO** (Sonido con cuerpo y escena de estudio real) |
-| **Enrutamiento y Conmutación en Caliente** | Conmutación rígida que en ocasiones desconfigura clientes | **Hook nativo en C/Lua de WirePlumber**: conmuta en $<1\text{ ms}$ entre Realtek, DisplayPort y USB-C | **SUPERADO** (Reactivo en caliente sin daemons ni cortes) |
+| **Enrutamiento y Conmutación en Caliente** | Conmutación rígida que en ocasiones desconfigura clientes | **Filtro inteligente de WirePlumber**: sigue a la salida predeterminada entre Realtek, DisplayPort y USB-C | **SUPERADO** (Reactivo en caliente sin daemons ni cortes) |
 | **Fidelidad Bluetooth** | Códecs estándar (SBC/AAC) con bitrate conservador | **LDAC HQ (990 kbps forzado)**, SBC-XQ y aptX HD de alta resolución | **SUPERADO** (Triple de bitrate en auriculares inalámbricos) |
 
 ---
@@ -364,7 +364,7 @@ Tras la caracterización objetiva de Windows como caja negra y la implementació
 
 1. **Margen de Seguridad True-Peak ($-0,14\text{ dBFS}$):**  
    En la Sección 3.6 de este documento, la medición física demostró que Windows jamás envía muestras digitales a $1,000$ ($0\text{ dBFS}$); limita la salida a $0,98396$ ($-0,14\text{ dBFS}$) para que el DAC no sature al reconstruir las ondas analógicas.  
-   En [`fedora-tools/pipewire/60-hifi-loss.conf`](../fedora-tools/pipewire/60-hifi-loss.conf), se implementó exactamente esta protección mediante un atenuador lineal matemático (`Mult = 0.776` / $-2,20\text{ dBFS}$) que absorbe el realce del ecualizador ($+2,06\text{ dB}$), garantizando un techo idéntico de **$-0,14\text{ dBFS}$**, erradicando el recorte digital (*hard-clipping*) en pistas FLAC masterizadas al límite.
+   En [`fedora-tools/pipewire/60-hifi-loss.conf`](../fedora-tools/pipewire/60-hifi-loss.conf), se implementó exactamente esta protección mediante un atenuador lineal matemático (`Mult = 0.708` / $-3,00\text{ dB}$) que absorbe el pico combinado del ecualizador ($+2,86\text{ dB}$), garantizando un techo idéntico de **$-0,14\text{ dBFS}$**, erradicando el recorte digital (*hard-clipping*) en pistas FLAC masterizadas al límite.
 
 2. **Aislamiento de Fase Estéreo Puro ($-170\text{ dB}$):**  
    Windows medido mostró cero diafonía ($\text{Crosstalk} = -170,44\text{ dB}$) y cero diferencia interaural ($\text{ITD} = 0\text{ ms}$). Al remover las antiguas matrices de resta cruzada (`-0.05 * R`) que producían filtrado de peine (*comb filtering* o "sensación de MP3 a 190 kbps"), `hifi-loss` ofrece exactamente la misma pureza estéreo y separación analógica del máster original.
@@ -389,4 +389,4 @@ Tras la caracterización objetiva de Windows como caja negra y la implementació
    `hifi-loss` aporta cuerpo en sub-graves ($+2,2\text{ dB}$ en 32 Hz, $+1,8\text{ dB}$ en 64 Hz), atenúa quirúrgicamente la resonancia de caja plástica ($-0,8\text{ dB}$ en 250 Hz) y añade presencia y extensión aérea cristalina ($+2,0\text{ dB}$ en 14 kHz), superando la experiencia auditiva de Windows en cualquier género musical.
 
 4. **Integración Nativa en Memoria C sin Fricción:**  
-   A través del gancho en C/Lua de WirePlumber ([`fedora-tools/wireplumber/hifi-loss-router.lua`](../fedora-tools/wireplumber/hifi-loss-router.lua)), la cadena procesa y conmuta entre salidas DisplayPort, HDMI, Analógico ALC623 y USB-C (JBL Tune 520C) en caliente en menos de un milisegundo, sin degradaciones ni intermediarios externos.
+   Mediante los filtros inteligentes de WirePlumber (`filter.smart`), la cadena procesa y conmuta entre salidas DisplayPort, HDMI, Analógico ALC623 y USB-C (JBL Tune 520C) en caliente, sin degradaciones ni intermediarios externos.

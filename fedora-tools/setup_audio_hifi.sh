@@ -62,6 +62,16 @@ fi
 REAL_HOME=$(eval echo "~$REAL_USER")
 REAL_UID=$(id -u "$REAL_USER" 2>/dev/null || echo "1000")
 
+# Ejecutar un comando en la sesión del usuario real (también cuando se usa sudo)
+run_as_user() {
+    if [ "$EUID" -eq 0 ]; then
+        sudo -u "$REAL_USER" XDG_RUNTIME_DIR="/run/user/$REAL_UID" \
+            DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$REAL_UID/bus" "$@"
+    else
+        "$@"
+    fi
+}
+
 # Determinar modo (sistema o usuario)
 TARGET_MODE="user"
 if [ "$EUID" -eq 0 ]; then
@@ -117,45 +127,64 @@ restart_user_services() {
     fi
 }
 
-# Calibrar volumen de hardware al 100% (0.00 dB) en ALSA y WirePlumber para eliminar atenuación fantasma
+# Poner a 0 dB los controles ALSA para eliminar atenuación fantasma, SIN tocar el volumen del usuario.
+# WirePlumber se detiene antes: así no suena nada al máximo ni guarda el 100% como volumen, y al
+# arrancar de nuevo restaura el volumen guardado. Llamar siempre a restart_user_services después.
 calibrate_hardware_volume() {
-    log_info "Calibrando volumen de hardware al 100% (0.00 dB) en ALSA y WirePlumber..."
+    log_info "Calibrando controles ALSA a 0.00 dB (se conserva tu volumen)..."
+    run_as_user systemctl --user stop wireplumber 2>/dev/null || true
 
-    # 1. Calibrar mezcladores ALSA directamente en hardware DAC
     for card_num in 0 1 2 3; do
         if [ -d "/proc/asound/card$card_num" ]; then
-            amixer -c "$card_num" sset PCM 100% 2>/dev/null || true
-            amixer -c "$card_num" sset PCM 255 2>/dev/null || true
-            amixer -c "$card_num" sset Master 100% unmute 2>/dev/null || true
-            amixer -c "$card_num" sset Speaker 100% unmute 2>/dev/null || true
-            amixer -c "$card_num" sset Headphone 100% unmute 2>/dev/null || true
-            amixer -c "$card_num" sset "Line Out" 100% unmute 2>/dev/null || true
-            amixer -c "$card_num" sset "Auto-Mute Mode" "Disabled" 2>/dev/null || true
+            amixer -c "$card_num" sset PCM 100% &>/dev/null || true
+            amixer -c "$card_num" sset PCM 255 &>/dev/null || true
+            amixer -c "$card_num" sset Master 100% unmute &>/dev/null || true
+            amixer -c "$card_num" sset Speaker 100% unmute &>/dev/null || true
+            amixer -c "$card_num" sset Headphone 100% unmute &>/dev/null || true
+            amixer -c "$card_num" sset "Line Out" 100% unmute &>/dev/null || true
+            amixer -c "$card_num" sset "Auto-Mute Mode" "Disabled" &>/dev/null || true
 
             # Controles digitales HDMI/IEC958
-            amixer -c "$card_num" sset IEC958 100% unmute 2>/dev/null || true
-            amixer -c "$card_num" sset "IEC958 Default PCM" 100% unmute 2>/dev/null || true
-            amixer -c "$card_num" sset HDMI 100% unmute 2>/dev/null || true
-            amixer -c "$card_num" sset "Digital" 100% unmute 2>/dev/null || true
-            amixer -c "$card_num" sset "S/PDIF" 100% unmute 2>/dev/null || true
-            amixer -c "$card_num" sset "S/PDIF,0" 100% unmute 2>/dev/null || true
-            amixer -c "$card_num" sset "S/PDIF,1" 100% unmute 2>/dev/null || true
+            amixer -c "$card_num" sset IEC958 100% unmute &>/dev/null || true
+            amixer -c "$card_num" sset "IEC958 Default PCM" 100% unmute &>/dev/null || true
+            amixer -c "$card_num" sset HDMI 100% unmute &>/dev/null || true
+            amixer -c "$card_num" sset "Digital" 100% unmute &>/dev/null || true
+            amixer -c "$card_num" sset "S/PDIF" 100% unmute &>/dev/null || true
+            amixer -c "$card_num" sset "S/PDIF,0" 100% unmute &>/dev/null || true
+            amixer -c "$card_num" sset "S/PDIF,1" 100% unmute &>/dev/null || true
         fi
     done
+}
 
-    # 2. Calibrar salidas físicas en WirePlumber para actualizar la persistencia en default-routes
-    sleep 0.5
-    if [ "$EUID" -eq 0 ]; then
-        for hw_sink in $(sudo -u "$REAL_USER" XDG_RUNTIME_DIR="/run/user/$REAL_UID" wpctl status 2>/dev/null | sed -n '/Sinks:/,/Sources:/p' | grep -oP '\b[0-9]+(?=\.\s+)'); do
-            sudo -u "$REAL_USER" XDG_RUNTIME_DIR="/run/user/$REAL_UID" wpctl set-volume "$hw_sink" 1.0 2>/dev/null || true
-            sudo -u "$REAL_USER" XDG_RUNTIME_DIR="/run/user/$REAL_UID" wpctl set-mute "$hw_sink" 0 2>/dev/null || true
-        done
-    else
-        for hw_sink in $(wpctl status 2>/dev/null | sed -n '/Sinks:/,/Sources:/p' | grep -oP '\b[0-9]+(?=\.\s+)'); do
-            wpctl set-volume "$hw_sink" 1.0 2>/dev/null || true
-            wpctl set-mute "$hw_sink" 0 2>/dev/null || true
-        done
+# Retirar los perfiles de filtro y los restos del enrutado antiguo (usuario y, si es root, sistema)
+remove_filter_profiles() {
+    local base
+    local bases=("$REAL_HOME/.config")
+    [ "$EUID" -eq 0 ] && bases+=("/etc")
+    for base in "${bases[@]}"; do
+        rm -f "$base/pipewire/pipewire.conf.d/60-hifi-loss.conf" \
+              "$base/pipewire/pipewire.conf.d/60-native-spatial-audio.conf" \
+              "$base/pipewire/pipewire.conf.d/65-windows-reference-profile.conf" \
+              "$base/pipewire/client.conf.d/60-hifi-loss-routing.conf" \
+              "$base/pipewire/pipewire-pulse.conf.d/60-hifi-loss-routing.conf" \
+              "$base/wireplumber/wireplumber.conf.d/60-hifi-loss-router.conf" \
+              "$base/wireplumber/scripts/hifi-loss-router.lua"
+    done
+}
+
+# Olvidar los sinks virtuales como salida predeterminada o destino de aplicaciones.
+# Debe ejecutarse con WirePlumber detenido; si no, sobrescribe estos archivos.
+clean_filter_state() {
+    local state="$REAL_HOME/.local/state/wireplumber"
+    local sinks='(hifi_loss_sink|windows_reference_sink|spatial_audio_sink|easyeffects_sink)'
+    if [ -f "$state/stream-properties" ]; then
+        sed -i -E "s/\"target\":\"$sinks\", //g; s/, \"target\":\"$sinks\"//g" "$state/stream-properties"
     fi
+    if [ -f "$state/default-nodes" ]; then
+        sed -i -E "/^default\.configured\.audio\.sink(\.[0-9]+)?=$sinks\$/d" "$state/default-nodes"
+    fi
+    # sed -i ejecutado como root puede cambiar el propietario
+    [ "$EUID" -ne 0 ] || chown -R "$REAL_USER:" "$state" 2>/dev/null || true
 }
 
 # 2. Configurar Núcleo de Audio Hi-Fi Bit-Perfect
@@ -168,20 +197,7 @@ install_core_hifi() {
     mkdir -p "$WP_BASE/wireplumber.conf.d"
 
     # Retirar filtros intermedios para que la salida sea directa y pura al hardware DAC
-    rm -f "$REAL_HOME/.config/pipewire/pipewire.conf.d/60-hifi-loss.conf" \
-          "$REAL_HOME/.config/pipewire/pipewire.conf.d/60-native-spatial-audio.conf" \
-          "$REAL_HOME/.config/pipewire/pipewire.conf.d/65-windows-reference-profile.conf" \
-          "$REAL_HOME/.config/pipewire/pipewire-pulse.conf.d/60-hifi-loss-routing.conf" \
-          "$REAL_HOME/.config/wireplumber/wireplumber.conf.d/60-hifi-loss-router.conf" \
-          "$REAL_HOME/.config/wireplumber/scripts/hifi-loss-router.lua" 2>/dev/null || true
-    if [ "$EUID" -eq 0 ]; then
-        rm -f /etc/pipewire/pipewire.conf.d/60-hifi-loss.conf \
-              /etc/pipewire/pipewire.conf.d/60-native-spatial-audio.conf \
-              /etc/pipewire/pipewire.conf.d/65-windows-reference-profile.conf \
-              /etc/pipewire/pipewire-pulse.conf.d/60-hifi-loss-routing.conf \
-              /etc/wireplumber/wireplumber.conf.d/60-hifi-loss-router.conf \
-              /etc/wireplumber/scripts/hifi-loss-router.lua 2>/dev/null || true
-    fi
+    remove_filter_profiles
 
     # A) PipeWire Engine: dynamic sample rates 44.1k - 192k, resample quality 14 (soxr)
     local pw_conf="$PW_BASE/pipewire.conf.d/99-hires-audio.conf"
@@ -305,10 +321,9 @@ EOF
     fi
 
     install_speaker_jack_unlock_patch --no-restart
-    restart_user_services
-
-    # Calibrar volumen de hardware tanto en ALSA como en WirePlumber al 100% (0 dB)
     calibrate_hardware_volume
+    clean_filter_state
+    restart_user_services
 
     # Restaurar destino físico por defecto si existía afinidad a filtros previos
     local default_hw_sink
@@ -374,127 +389,60 @@ EOF
     log_success "¡Bluetooth de Alta Fidelidad configurado con éxito!"
 }
 
+# Instalar un perfil de filtro como "filtro inteligente" de WirePlumber (filter.smart).
+# Se intercala delante de la salida predeterminada y su volumen está fijo a 0 dB, de modo que solo
+# existe un volumen: el del dispositivo real, el mismo para las teclas y para el panel.
+install_filter_profile() {
+    local conf="$1" sink="$2"
+    local template="$SCRIPT_DIR/pipewire/$conf"
+
+    if [ ! -f "$template" ]; then
+        log_error "No se encontró la plantilla: $template"
+        return 1
+    fi
+    # PipeWire carga /etc y ~/.config a la vez: con una copia en cada sitio el filtro se aplicaría doble
+    if [ "$EUID" -ne 0 ]; then
+        local other
+        for other in 60-hifi-loss.conf 65-windows-reference-profile.conf 60-native-spatial-audio.conf; do
+            if [ -f "/etc/pipewire/pipewire.conf.d/$other" ]; then
+                log_error "Ya hay un perfil instalado en /etc/pipewire ($other). Ejecuta el script con sudo para cambiarlo."
+                return 1
+            fi
+        done
+    fi
+
+    log_info "Desactivando intermediarios (EasyEffects)..."
+    run_as_user systemctl --user disable --now easyeffects.service 2>/dev/null || true
+
+    # Solo puede haber un perfil activo, y en un único directorio
+    remove_filter_profiles
+    set_target_paths
+    mkdir -p "$PW_BASE/pipewire.conf.d"
+    install -m 644 "$template" "$PW_BASE/pipewire.conf.d/$conf"
+
+    # Por encima del 100% Plasma amplifica digitalmente y satura
+    if command -v kwriteconfig6 &>/dev/null; then
+        log_info "Limitando el volumen máximo de Plasma al 100%..."
+        run_as_user kwriteconfig6 --notify --file plasmaparc --group General \
+            --key RaiseMaximumVolume --type bool false 2>/dev/null || true
+    fi
+
+    calibrate_hardware_volume
+    clean_filter_state
+    restart_user_services
+    sleep 1.5
+
+    if ! run_as_user pactl list short sinks 2>/dev/null | grep -qw "$sink"; then
+        log_error "El filtro '$sink' no se ha cargado. Revisa: journalctl --user -u pipewire"
+        return 1
+    fi
+}
+
 # 4. Instalar y Configurar Perfil Maestro Fusión "hifi-loss" (Hi-Fi Lossless Studio Master)
 install_hifi_loss_audio() {
     log_step "Configurando Perfil Maestro Fusión 'hifi-loss' en PipeWire..."
-
-    # 1. Asegurar que EasyEffects quede detenido y deshabilitado para evitar intermediarios
-    log_info "Desactivando intermediarios (EasyEffects)..."
-    if [ "$EUID" -eq 0 ]; then
-        sudo -u "$REAL_USER" XDG_RUNTIME_DIR="/run/user/$REAL_UID" systemctl --user stop easyeffects.service 2>/dev/null || true
-        sudo -u "$REAL_USER" XDG_RUNTIME_DIR="/run/user/$REAL_UID" systemctl --user disable easyeffects.service 2>/dev/null || true
-    else
-        systemctl --user stop easyeffects.service 2>/dev/null || true
-        systemctl --user disable easyeffects.service 2>/dev/null || true
-    fi
-
-    # 2. Configurar PipeWire Filter-Chain (Perfil Maestro hifi-loss)
-    local pw_conf_dir="$REAL_HOME/.config/pipewire/pipewire.conf.d"
-    mkdir -p "$pw_conf_dir"
-    local template="$SCRIPT_DIR/pipewire/60-hifi-loss.conf"
-    local target_conf="$pw_conf_dir/60-hifi-loss.conf"
-
-    # Retirar configuraciones anteriores para evitar colisiones
-    rm -f "$pw_conf_dir/60-native-spatial-audio.conf" "$pw_conf_dir/65-windows-reference-profile.conf"
-    if [ "$EUID" -eq 0 ]; then
-        rm -f /etc/pipewire/pipewire.conf.d/60-native-spatial-audio.conf /etc/pipewire/pipewire.conf.d/65-windows-reference-profile.conf
-    fi
-
-    if [ -f "$template" ]; then
-        cp -f "$template" "$target_conf"
-    fi
-    chown -R "$REAL_USER:$REAL_USER" "$REAL_HOME/.config/pipewire" 2>/dev/null || true
-
-    # Si es root, colocar también en /etc/pipewire
-    if [ "$EUID" -eq 0 ]; then
-        mkdir -p /etc/pipewire/pipewire.conf.d
-        [ -f "$template" ] && cp -f "$template" /etc/pipewire/pipewire.conf.d/60-hifi-loss.conf
-    fi
-
-    # 3. Reiniciar servicios de usuario para activar el sink nativo
-    restart_user_services
-
-    sleep 1.5
-
-    # 4. Establecer hifi_loss_sink como el sink predeterminado (SIN tocar el volumen del usuario)
-    log_info "Configurando 'hifi_loss_sink' como salida de audio principal..."
-    local sink_id
-    if [ "$EUID" -eq 0 ]; then
-        sink_id=$(sudo -u "$REAL_USER" XDG_RUNTIME_DIR="/run/user/$REAL_UID" wpctl status 2>/dev/null | grep "hifi_loss_sink" | grep -oP '\b[0-9]+(?=\.\s+)' | head -n 1)
-        if [ -n "$sink_id" ]; then
-            sudo -u "$REAL_USER" XDG_RUNTIME_DIR="/run/user/$REAL_UID" wpctl set-default "$sink_id" 2>/dev/null || true
-            sudo -u "$REAL_USER" XDG_RUNTIME_DIR="/run/user/$REAL_UID" pactl set-default-sink hifi_loss_sink 2>/dev/null || true
-        fi
-        # Limpiar afinidades obsoletas en WirePlumber
-        if [ -f "$REAL_HOME/.local/state/wireplumber/stream-properties" ]; then
-            sed -i 's/"target":"easyeffects_sink", //g; s/, "target":"easyeffects_sink"//g' "$REAL_HOME/.local/state/wireplumber/stream-properties" 2>/dev/null || true
-        fi
-        if [ -f "$REAL_HOME/.local/state/wireplumber/default-nodes" ]; then
-            sed -i 's/^default\.configured\.audio\.sink=.*/default.configured.audio.sink=hifi_loss_sink/' "$REAL_HOME/.local/state/wireplumber/default-nodes" 2>/dev/null || true
-        fi
-        # Re-enrutar streams de aplicaciones activas hacia hifi_loss_sink
-        for input_id in $(sudo -u "$REAL_USER" XDG_RUNTIME_DIR="/run/user/$REAL_UID" pactl list short sink-inputs 2>/dev/null | awk '$3 != "-" {print $1}'); do
-            sudo -u "$REAL_USER" XDG_RUNTIME_DIR="/run/user/$REAL_UID" pactl move-sink-input "$input_id" hifi_loss_sink 2>/dev/null || true
-        done
-
-        # ESTABLECER VOLUMEN DEL SINK hifi_loss_sink AL 100% PARA CORREGIR VOLUMEN BAJO EN HDMI
-        log_info "Estableciendo volumen de hifi_loss_sink al 100% para corregir volumen bajo en salida HDMI..."
-        sudo -u "$REAL_USER" XDG_RUNTIME_DIR="/run/user/$REAL_UID" pactl set-sink-volume hifi_loss_sink 100% 2>/dev/null || true
-
-        # 5. Instalar gancho nativo en las entrañas de WirePlumber (C/Lua runtime sin servicios externos)
-        log_info "Instalando gancho nativo en las entrañas de WirePlumber (C/Lua Engine)..."
-        mkdir -p /etc/wireplumber/scripts /etc/wireplumber/wireplumber.conf.d /etc/pipewire/pipewire-pulse.conf.d
-        cp -f "$SCRIPT_DIR/wireplumber/hifi-loss-router.lua" /etc/wireplumber/scripts/hifi-loss-router.lua
-        cp -f "$SCRIPT_DIR/wireplumber/60-hifi-loss-router.conf" /etc/wireplumber/wireplumber.conf.d/60-hifi-loss-router.conf
-        cp -f "$SCRIPT_DIR/pipewire/60-hifi-loss-routing.conf" /etc/pipewire/pipewire-pulse.conf.d/60-hifi-loss-routing.conf
-
-        mkdir -p "$REAL_HOME/.config/wireplumber/scripts" "$REAL_HOME/.config/wireplumber/wireplumber.conf.d" "$REAL_HOME/.config/pipewire/pipewire-pulse.conf.d"
-        cp -f "$SCRIPT_DIR/wireplumber/hifi-loss-router.lua" "$REAL_HOME/.config/wireplumber/scripts/hifi-loss-router.lua"
-        cp -f "$SCRIPT_DIR/wireplumber/60-hifi-loss-router.conf" "$REAL_HOME/.config/wireplumber/wireplumber.conf.d/60-hifi-loss-router.conf"
-        cp -f "$SCRIPT_DIR/pipewire/60-hifi-loss-routing.conf" "$REAL_HOME/.config/pipewire/pipewire-pulse.conf.d/60-hifi-loss-routing.conf"
-        chown -R "$REAL_USER:$REAL_USER" "$REAL_HOME/.config/wireplumber" "$REAL_HOME/.config/pipewire" 2>/dev/null || true
-    else
-        sink_id=$(wpctl status 2>/dev/null | grep "hifi_loss_sink" | grep -oP '\b[0-9]+(?=\.\s+)' | head -n 1)
-        if [ -n "$sink_id" ]; then
-            wpctl set-default "$sink_id" 2>/dev/null || true
-            pactl set-default-sink hifi_loss_sink 2>/dev/null || true
-        fi
-        # Limpiar afinidades obsoletas en WirePlumber
-        if [ -f "$REAL_HOME/.local/state/wireplumber/stream-properties" ]; then
-            sed -i 's/"target":"easyeffects_sink", //g; s/, "target":"easyeffects_sink"//g' "$REAL_HOME/.local/state/wireplumber/stream-properties" 2>/dev/null || true
-        fi
-        if [ -f "$REAL_HOME/.local/state/wireplumber/default-nodes" ]; then
-            sed -i 's/^default\.configured\.audio\.sink=.*/default.configured.audio.sink=hifi_loss_sink/' "$REAL_HOME/.local/state/wireplumber/default-nodes" 2>/dev/null || true
-        fi
-        # Re-enrutar streams de aplicaciones activas hacia hifi_loss_sink
-        for input_id in $(pactl list short sink-inputs 2>/dev/null | awk '$3 != "-" {print $1}'); do
-            pactl move-sink-input "$input_id" hifi_loss_sink 2>/dev/null || true
-        done
-
-        # ESTABLECER VOLUMEN DEL SINK hifi_loss_sink AL 100% PARA CORREGIR VOLUMEN BAJO EN HDMI
-        log_info "Estableciendo volumen de hifi_loss_sink al 100% para corregir volumen bajo en salida HDMI..."
-        pactl set-sink-volume hifi_loss_sink 100% 2>/dev/null || true
-
-        # 5. Instalar gancho nativo en las entrañas de WirePlumber del usuario
-        log_info "Instalando gancho nativo en las entrañas de WirePlumber (C/Lua Engine)..."
-        mkdir -p "$REAL_HOME/.config/wireplumber/scripts" "$REAL_HOME/.config/wireplumber/wireplumber.conf.d" "$REAL_HOME/.config/pipewire/pipewire-pulse.conf.d"
-        cp -f "$SCRIPT_DIR/wireplumber/hifi-loss-router.lua" "$REAL_HOME/.config/wireplumber/scripts/hifi-loss-router.lua"
-        cp -f "$SCRIPT_DIR/wireplumber/60-hifi-loss-router.conf" "$REAL_HOME/.config/wireplumber/wireplumber.conf.d/60-hifi-loss-router.conf"
-        cp -f "$SCRIPT_DIR/pipewire/60-hifi-loss-routing.conf" "$REAL_HOME/.config/pipewire/pipewire-pulse.conf.d/60-hifi-loss-routing.conf"
-    fi
-
-    # Reiniciar WirePlumber para compilar y cargar el gancho nativo en memoria
-    restart_user_services
-
-    # Calibrar volumen de salidas físicas y del sink virtual al 100% (0 dB)
-    calibrate_hardware_volume
-    if [ "$EUID" -eq 0 ]; then
-        sudo -u "$REAL_USER" XDG_RUNTIME_DIR="/run/user/$REAL_UID" pactl set-sink-volume hifi_loss_sink 100% 2>/dev/null || true
-    else
-        pactl set-sink-volume hifi_loss_sink 100% 2>/dev/null || true
-    fi
-
-    log_success "¡Perfil Maestro 'hifi-loss' integrado en las entrañas nativas de PipeWire y WirePlumber!"
+    install_filter_profile 60-hifi-loss.conf hifi_loss_sink || return 1
+    log_success "¡Perfil Maestro 'hifi-loss' activo sobre la salida predeterminada, con un único volumen!"
 }
 
 # Alias para compatibilidad hacia atrás
@@ -505,63 +453,7 @@ install_native_spatial_audio() {
 # 5. Instalar y Configurar Perfil de Referencia Neutro Windows en PipeWire
 install_windows_reference_audio() {
     log_step "Configurando Perfil de Referencia Neutro Windows en PipeWire..."
-
-    # 1. Asegurar que EasyEffects quede detenido
-    log_info "Desactivando intermediarios (EasyEffects)..."
-    if [ "$EUID" -eq 0 ]; then
-        sudo -u "$REAL_USER" XDG_RUNTIME_DIR="/run/user/$REAL_UID" systemctl --user stop easyeffects.service 2>/dev/null || true
-        sudo -u "$REAL_USER" XDG_RUNTIME_DIR="/run/user/$REAL_UID" systemctl --user disable easyeffects.service 2>/dev/null || true
-    else
-        systemctl --user stop easyeffects.service 2>/dev/null || true
-        systemctl --user disable easyeffects.service 2>/dev/null || true
-    fi
-
-    # 2. Configurar PipeWire Filter-Chain Neutro (1:1 lineal, 0% diafonía, techo dinámico -0.14 dBFS)
-    local pw_conf_dir="$REAL_HOME/.config/pipewire/pipewire.conf.d"
-    mkdir -p "$pw_conf_dir"
-    local template="$SCRIPT_DIR/pipewire/65-windows-reference-profile.conf"
-    local target_conf="$pw_conf_dir/65-windows-reference-profile.conf"
-
-    # Retirar perfil espacial si estuviera activo para que la salida sea 100% neutra
-    rm -f "$pw_conf_dir/60-native-spatial-audio.conf"
-    [ "$EUID" -eq 0 ] && rm -f /etc/pipewire/pipewire.conf.d/60-native-spatial-audio.conf
-
-    if [ -f "$template" ]; then
-        cp -f "$template" "$target_conf"
-    fi
-    chown -R "$REAL_USER:$REAL_USER" "$REAL_HOME/.config/pipewire" 2>/dev/null || true
-
-    # Si es root, colocar también en /etc/pipewire
-    if [ "$EUID" -eq 0 ]; then
-        mkdir -p /etc/pipewire/pipewire.conf.d
-        [ -f "$template" ] && cp -f "$template" /etc/pipewire/pipewire.conf.d/65-windows-reference-profile.conf
-    fi
-
-    # 3. Reiniciar servicios de usuario para activar el sink de referencia
-    restart_user_services
-
-    sleep 1.5
-
-    # 4. Establecer windows_reference_sink como el sink predeterminado
-    log_info "Configurando 'windows_reference_sink' como salida de audio principal..."
-    local sink_id
-    if [ "$EUID" -eq 0 ]; then
-        sink_id=$(sudo -u "$REAL_USER" XDG_RUNTIME_DIR="/run/user/$REAL_UID" wpctl status 2>/dev/null | grep "windows_reference_sink" | grep -oP '\b[0-9]+(?=\.\s+)' | head -n 1)
-        if [ -n "$sink_id" ]; then
-            sudo -u "$REAL_USER" XDG_RUNTIME_DIR="/run/user/$REAL_UID" wpctl set-default "$sink_id" 2>/dev/null || true
-            sudo -u "$REAL_USER" XDG_RUNTIME_DIR="/run/user/$REAL_UID" wpctl set-volume "$sink_id" 1.0 2>/dev/null || true
-        fi
-    else
-        sink_id=$(wpctl status 2>/dev/null | grep "windows_reference_sink" | grep -oP '\b[0-9]+(?=\.\s+)' | head -n 1)
-        if [ -n "$sink_id" ]; then
-            wpctl set-default "$sink_id" 2>/dev/null || true
-            wpctl set-volume "$sink_id" 1.0 2>/dev/null || true
-        fi
-    fi
-
-    # Calibrar todas las salidas de hardware al 100% (0 dB)
-    calibrate_hardware_volume
-
+    install_filter_profile 65-windows-reference-profile.conf windows_reference_sink || return 1
     log_success "¡Perfil de Referencia Neutro Windows activado en PipeWire! Respuesta plana 1:1, 0% diafonía y techo de -0.14 dBFS."
 }
 
@@ -800,14 +692,14 @@ show_status() {
     echo -e "\n${BOLD}8. Perfil de Procesamiento Activo en PipeWire:${NC}"
     local default_sink
     default_sink=$(pactl get-default-sink 2>/dev/null || wpctl status 2>/dev/null | grep -A 2 "Default Configured Devices" | grep "Audio/Sink" | awk '{print $NF}')
-    if [ "$default_sink" = "hifi_loss_sink" ]; then
-        echo -e "${GREEN}[ACTIVO Y PREDETERMINADO]${NC} Perfil Maestro Fusión 'hifi-loss' (Hi-Fi Lossless: Harman/Mastering + Sub-25Hz Butterworth + Fase Estéreo Pura 1:1 + Techo -0.14 dBFS)"
-    elif wpctl status 2>/dev/null | grep -q "hifi_loss_sink"; then
-        echo -e "${YELLOW}[CARGADO PERO NO PREDETERMINADO]${NC} Perfil 'hifi-loss' está en memoria, pero el destino actual es: $default_sink"
+    local sinks
+    sinks=$(pactl list short sinks 2>/dev/null || true)
+    if grep -qw "hifi_loss_sink" <<< "$sinks"; then
+        echo -e "${GREEN}[ACTIVO]${NC} Perfil Maestro Fusión 'hifi-loss' (EQ de 10 bandas + pasa-altos 25 Hz + techo -0.14 dBFS) sobre: $default_sink"
     elif [ "$default_sink" = "spatial_audio_sink" ]; then
         echo -e "${GREEN}[ACTIVO Y PREDETERMINADO]${NC} Audio Espacial Nativo (10 Bandas + Pasa-Altos Subsónico 25 Hz + Mid/Side + Bauer)"
-    elif [ "$default_sink" = "windows_reference_sink" ]; then
-        echo -e "${CYAN}[ACTIVO Y PREDETERMINADO]${NC} Audio Referencia Neutro Windows (Respuesta plana 1:1, 0% diafonía, -0.14 dBFS)"
+    elif grep -qw "windows_reference_sink" <<< "$sinks"; then
+        echo -e "${CYAN}[ACTIVO]${NC} Audio Referencia Neutro Windows (Respuesta plana 1:1, 0% diafonía, -0.14 dBFS) sobre: $default_sink"
     else
         echo -e "${YELLOW}[DIRECTO]${NC} Salida directa a hardware ALSA ($default_sink) sin filtros de procesamiento."
     fi
@@ -852,41 +744,23 @@ for i in range(samples):
 restore_defaults() {
     log_step "Restaurando Configuración de Audio de Fábrica (Rollback)..."
 
+    remove_filter_profiles
+
     # Eliminar configuraciones de usuario
     rm -f "$REAL_HOME/.config/pipewire/pipewire.conf.d/99-hires-audio.conf"
-    rm -f "$REAL_HOME/.config/pipewire/pipewire.conf.d/60-hifi-loss.conf"
-    rm -f "$REAL_HOME/.config/pipewire/pipewire.conf.d/60-native-spatial-audio.conf"
-    rm -f "$REAL_HOME/.config/pipewire/pipewire.conf.d/65-windows-reference-profile.conf"
-    rm -f "$REAL_HOME/.config/pipewire/pipewire-pulse.conf.d/60-hifi-loss-routing.conf"
     rm -f "$REAL_HOME/.config/pipewire/pipewire-pulse.conf.d/99-hires-pulse.conf"
     rm -f "$REAL_HOME/.config/wireplumber/wireplumber.conf.d/50-alsa-hifi.conf"
     rm -f "$REAL_HOME/.config/wireplumber/wireplumber.conf.d/50-bluetooth-hifi.conf"
-    rm -f "$REAL_HOME/.config/wireplumber/wireplumber.conf.d/60-hifi-loss-router.conf"
-    rm -f "$REAL_HOME/.config/wireplumber/scripts/hifi-loss-router.lua"
     rm -rf "$REAL_HOME/.config/alsa-card-profile"
     rm -f "$REAL_HOME/.config/systemd/user/wireplumber.service.d/acp-paths.conf"
     rm -f "$REAL_HOME/.config/systemd/user/pipewire.service.d/acp-paths.conf"
 
-    # Limpiar afinidades obsoletas a filtros en WirePlumber
-    if [ -f "$REAL_HOME/.local/state/wireplumber/stream-properties" ]; then
-        sed -i 's/"target":"hifi_loss_sink", //g; s/, "target":"hifi_loss_sink"//g; s/"target":"windows_reference_sink", //g; s/, "target":"windows_reference_sink"//g' "$REAL_HOME/.local/state/wireplumber/stream-properties" 2>/dev/null || true
-    fi
-    if [ -f "$REAL_HOME/.local/state/wireplumber/default-nodes" ]; then
-        sed -i '/default\.configured\.audio\.sink=.*hifi_loss.*/d; /default\.configured\.audio\.sink=.*windows_reference.*/d' "$REAL_HOME/.local/state/wireplumber/default-nodes" 2>/dev/null || true
-    fi
-
     # Si es root, eliminar también las de sistema
     if [ "$EUID" -eq 0 ]; then
         rm -f /etc/pipewire/pipewire.conf.d/99-hires-audio.conf
-        rm -f /etc/pipewire/pipewire.conf.d/60-hifi-loss.conf
-        rm -f /etc/pipewire/pipewire.conf.d/60-native-spatial-audio.conf
-        rm -f /etc/pipewire/pipewire.conf.d/65-windows-reference-profile.conf
-        rm -f /etc/pipewire/pipewire-pulse.conf.d/60-hifi-loss-routing.conf
         rm -f /etc/pipewire/pipewire-pulse.conf.d/99-hires-pulse.conf
         rm -f /etc/wireplumber/wireplumber.conf.d/50-alsa-hifi.conf
         rm -f /etc/wireplumber/wireplumber.conf.d/50-bluetooth-hifi.conf
-        rm -f /etc/wireplumber/wireplumber.conf.d/60-hifi-loss-router.conf
-        rm -f /etc/wireplumber/scripts/hifi-loss-router.lua
         rm -f /etc/modprobe.d/audio-hifi-powersave.conf
         rm -f /etc/modprobe.d/alsa-alc623-pins.conf
         rm -f /lib/firmware/alsa-realtek-alc623.fw
@@ -897,10 +771,9 @@ restore_defaults() {
         fi
     fi
 
-    restart_user_services
-
-    # Calibrar volumen de salidas físicas al 100% (0 dB)
     calibrate_hardware_volume
+    clean_filter_state
+    restart_user_services
 
     # Restaurar destino físico por defecto
     local default_hw_sink
