@@ -78,6 +78,10 @@ para abrirlo al finalizar.
     - **Filtro Pasa-Altos Subsónico Butterworth (25 Hz, $Q=0.707$)**: Protege los transductores internos (NID `0x17`), altavoces externos y auriculares cortando el infrasonido inaudible ($<25\text{ Hz}$), suprimiendo la sobre-excursión mecánica y distorsión por intermodulación (IMD) sin sacrificar la pegada del bajo.
     - **Filtro inteligente de WirePlumber (`filter.smart`)**: El filtro se intercala solo delante de la salida predeterminada (DisplayPort/HDMI, USB-C, Bluetooth o analógico) y la sigue al cambiarla, sin scripts Lua ni reglas de enrutado propias.
     - **Un único volumen**: El filtro está fijo a 0 dB, así que las teclas y el panel mueven siempre el volumen del dispositivo real. El script conserva el volumen del usuario, pone a 0 dB los controles ALSA y limita Plasma al 100% para evitar saturación. Incluye rollback con `-r`.
+  - **Altavoces internos del HP Pavilion 15-eh (`61-pavilion-speakers.conf`)**:
+    - Se instala solo junto con `hifi-loss` (`-l` o `-a`) cuando se detecta su códec (Realtek ALC287, `103c:87c5`); en otros equipos no se aplica.
+    - Actúa únicamente en los altavoces internos (EQ, compresión en dos bandas y limitador); auriculares, HDMI y Bluetooth siguen con `hifi-loss`.
+    - Requiere `pipewire-module-filter-chain-lv2` y `lsp-plugins-lv2`, que el script instala si faltan.
   - **Perfil de Referencia Neutro Windows (`65-windows-reference-profile.conf`)**:
     - Para monitorización plana y comparativa, permite activar con `./setup_audio_hifi.sh -w` una cadena 1:1 directa (sin EQ ni crossfeed), con 100% de aislamiento L/R ($-170\text{ dB}$) y el techo medido de Windows ($-0,14\text{ dBFS}$).
   - **Parche de Pines HDA Realtek ALC623 (`alsa-realtek-alc623.fw`)**:

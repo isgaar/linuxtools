@@ -90,6 +90,14 @@ set_target_paths() {
 
 set_target_paths
 
+# Perfil propio de los altavoces internos del HP Pavilion 15-eh
+PAVILION_CONF="61-pavilion-speakers.conf"
+
+# El identificador del códec es más fiable que el nombre comercial del equipo
+is_pavilion_15eh() {
+    grep -qsi '^Subsystem Id: 0x103c87c5' /proc/asound/card*/codec\#*
+}
+
 # Validar distribución y componentes
 validate_system() {
     if [ ! -f /etc/os-release ]; then
@@ -163,6 +171,7 @@ remove_filter_profiles() {
     [ "$EUID" -eq 0 ] && bases+=("/etc")
     for base in "${bases[@]}"; do
         rm -f "$base/pipewire/pipewire.conf.d/60-hifi-loss.conf" \
+              "$base/pipewire/pipewire.conf.d/$PAVILION_CONF" \
               "$base/pipewire/pipewire.conf.d/60-native-spatial-audio.conf" \
               "$base/pipewire/pipewire.conf.d/65-windows-reference-profile.conf" \
               "$base/pipewire/client.conf.d/60-hifi-loss-routing.conf" \
@@ -176,7 +185,7 @@ remove_filter_profiles() {
 # Debe ejecutarse con WirePlumber detenido; si no, sobrescribe estos archivos.
 clean_filter_state() {
     local state="$REAL_HOME/.local/state/wireplumber"
-    local sinks='(hifi_loss_sink|windows_reference_sink|spatial_audio_sink|easyeffects_sink)'
+    local sinks='(hifi_loss_sink|windows_reference_sink|spatial_audio_sink|easyeffects_sink|pavilion_speakers_sink)'
     if [ -f "$state/stream-properties" ]; then
         sed -i -E "s/\"target\":\"$sinks\", //g; s/, \"target\":\"$sinks\"//g" "$state/stream-properties"
     fi
@@ -389,6 +398,32 @@ EOF
     log_success "¡Bluetooth de Alta Fidelidad configurado con éxito!"
 }
 
+# Copiar el perfil de altavoces si este equipo es un HP Pavilion 15-eh; en los demás no hace nada.
+# Convive con hifi-loss: filter.smart.target lo limita a los altavoces internos.
+# No reinicia los servicios; si falla solo avisa, porque hifi-loss funciona sin él.
+install_pavilion_speakers() {
+    is_pavilion_15eh || return 0
+    log_info "HP Pavilion 15-eh detectado: añadiendo su perfil de altavoces..."
+
+    local template="$SCRIPT_DIR/pipewire/$PAVILION_CONF"
+    if [ ! -f "$template" ]; then
+        log_warn "No se encontró la plantilla: $template"
+        return 0
+    fi
+
+    local packages=(pipewire-module-filter-chain-lv2 lsp-plugins-lv2)
+    if ! rpm -q "${packages[@]}" &>/dev/null; then
+        log_info "Instalando dependencias: ${packages[*]}"
+        local as_root=()
+        [ "$EUID" -eq 0 ] || as_root=(sudo)
+        if ! "${as_root[@]}" dnf install -y "${packages[@]}"; then
+            log_warn "Faltan dependencias: los altavoces internos usarán solo hifi-loss."
+            return 0
+        fi
+    fi
+    install -m 644 "$template" "$PW_BASE/pipewire.conf.d/$PAVILION_CONF"
+}
+
 # Instalar un perfil de filtro como "filtro inteligente" de WirePlumber (filter.smart).
 # Se intercala delante de la salida predeterminada y su volumen está fijo a 0 dB, de modo que solo
 # existe un volumen: el del dispositivo real, el mismo para las teclas y para el panel.
@@ -403,7 +438,7 @@ install_filter_profile() {
     # PipeWire carga /etc y ~/.config a la vez: con una copia en cada sitio el filtro se aplicaría doble
     if [ "$EUID" -ne 0 ]; then
         local other
-        for other in 60-hifi-loss.conf 65-windows-reference-profile.conf 60-native-spatial-audio.conf; do
+        for other in 60-hifi-loss.conf 65-windows-reference-profile.conf 60-native-spatial-audio.conf "$PAVILION_CONF"; do
             if [ -f "/etc/pipewire/pipewire.conf.d/$other" ]; then
                 log_error "Ya hay un perfil instalado en /etc/pipewire ($other). Ejecuta el script con sudo para cambiarlo."
                 return 1
@@ -419,6 +454,10 @@ install_filter_profile() {
     set_target_paths
     mkdir -p "$PW_BASE/pipewire.conf.d"
     install -m 644 "$template" "$PW_BASE/pipewire.conf.d/$conf"
+    # El perfil de referencia es plano a propósito, así que no lleva corrección de altavoces
+    if [ "$conf" = "60-hifi-loss.conf" ]; then
+        install_pavilion_speakers
+    fi
 
     # Por encima del 100% Plasma amplifica digitalmente y satura
     if command -v kwriteconfig6 &>/dev/null; then
@@ -435,6 +474,13 @@ install_filter_profile() {
     if ! run_as_user pactl list short sinks 2>/dev/null | grep -qw "$sink"; then
         log_error "El filtro '$sink' no se ha cargado. Revisa: journalctl --user -u pipewire"
         return 1
+    fi
+    if [ -f "$PW_BASE/pipewire.conf.d/$PAVILION_CONF" ]; then
+        if run_as_user pactl list short sinks 2>/dev/null | grep -qw pavilion_speakers_sink; then
+            log_success "Perfil de altavoces HP Pavilion 15-eh activo."
+        else
+            log_warn "El perfil de altavoces HP Pavilion no se ha cargado. Revisa: journalctl --user -u pipewire"
+        fi
     fi
 }
 
@@ -650,6 +696,7 @@ show_status() {
     echo -e "${CYAN}[Usuario $REAL_USER]${NC}"
     ls -l "$REAL_HOME/.config/pipewire/pipewire.conf.d/99-hires-audio.conf" \
           "$REAL_HOME/.config/pipewire/pipewire.conf.d/60-hifi-loss.conf" \
+          "$REAL_HOME/.config/pipewire/pipewire.conf.d/$PAVILION_CONF" \
           "$REAL_HOME/.config/pipewire/pipewire.conf.d/60-native-spatial-audio.conf" \
           "$REAL_HOME/.config/pipewire/pipewire.conf.d/65-windows-reference-profile.conf" \
           "$REAL_HOME/.config/pipewire/pipewire-pulse.conf.d/99-hires-pulse.conf" \
@@ -662,6 +709,7 @@ show_status() {
     echo -e "${CYAN}[Sistema /etc/]${NC}"
     ls -l /etc/pipewire/pipewire.conf.d/99-hires-audio.conf \
           /etc/pipewire/pipewire.conf.d/60-hifi-loss.conf \
+          "/etc/pipewire/pipewire.conf.d/$PAVILION_CONF" \
           /etc/pipewire/pipewire.conf.d/60-native-spatial-audio.conf \
           /etc/pipewire/pipewire.conf.d/65-windows-reference-profile.conf \
           /etc/pipewire/pipewire-pulse.conf.d/99-hires-pulse.conf \
@@ -702,6 +750,9 @@ show_status() {
         echo -e "${CYAN}[ACTIVO]${NC} Audio Referencia Neutro Windows (Respuesta plana 1:1, 0% diafonía, -0.14 dBFS) sobre: $default_sink"
     else
         echo -e "${YELLOW}[DIRECTO]${NC} Salida directa a hardware ALSA ($default_sink) sin filtros de procesamiento."
+    fi
+    if grep -qw "pavilion_speakers_sink" <<< "$sinks"; then
+        echo -e "${GREEN}[ACTIVO]${NC} Perfil de altavoces internos HP Pavilion 15-eh (EQ + compresión en dos bandas + limitador)"
     fi
 
     echo -e "\n${BOLD}9. Flujos de Audio en Reproducción (Streams):${NC}"
@@ -910,6 +961,7 @@ if [ $# -gt 0 ]; then
             echo "  -i, --install             Activa audio HD / Bit-Perfect (24/32-bit sin pérdidas para cable/USB/HDMI)"
             echo "  -b, --bluetooth           Configura Bluetooth HD (LDAC HQ, aptX, SBC-XQ para audífonos)"
             echo "  -l, --hifi-loss, -n       Activa perfil 'hifi-loss' (mejores graves, voces claras y anti-distorsión)"
+            echo "                            En un HP Pavilion 15-eh añade además su perfil de altavoces internos"
             echo "  -w, --windows-ref         Activa perfil neutro plano de referencia (estilo Windows sin retoques)"
             echo "  -p, --patch-pins          Aplica parche de hardware para equipos Lenovo (Realtek ALC623)"
             echo "  --unlock-speaker          Desbloquea la bocina integrada cuando el jack trasero está conectado"
